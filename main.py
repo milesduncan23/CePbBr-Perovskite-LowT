@@ -1,7 +1,7 @@
 import numpy as np
 
 import config as cfg
-from fitting import load_sample, noise_level, fit_free, fit_locked
+from fitting import load_sample, noise_level, fit_free, fit_locked, fit_joint
 from plotting import plot_spectrum, plot_amplitudes, plot_centres, plot_combined
 
 # ==========================================
@@ -54,6 +54,10 @@ for i in cfg.SAMPLES:
         offsets[k] = offset
 
     fits = np.array(fits) # [power, peak, parameter], parameters: amp, center, sigma, eta
+
+    # Refit every power together, starting from the fits above (see fit_joint)
+    if cfg.JOINT_FIT:
+        fits, offsets = fit_joint(x_data, list(spectra.values()), powers_mw, fits, offsets, cfg.CURVATURE_WEIGHT)
 
     # Noise level of each spectrum, for the detection limit below
     noise = []

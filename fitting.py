@@ -1,7 +1,7 @@
 import pandas as pd
 import numpy as np
-from scipy.optimize import curve_fit
-from scipy.signal import savgol_filter
+from scipy.optimize import curve_fit, least_squares
+from scipy.signal import savgol_filter, savgol_coeffs
 from numpy.polynomial import Chebyshev
 
 # ==========================================
@@ -31,6 +31,14 @@ def noise_level(y):
     d = np.diff(y)
     return 1.4826 * np.median(np.abs(d - np.median(d))) / np.sqrt(2)
 
+def curvature(y):
+    # Smoothed second derivative (Savitzky-Golay, 21 points ~ 2.6 meV wide): large wherever the spectrum bends,
+    # so a dip or a sharp top stands out. Divided by the filter's noise gain, so its noise matches the spectrum's
+    window = 21
+    order = 3
+    gain = np.linalg.norm(savgol_coeffs(window, order, deriv=2))
+    return savgol_filter(y, window, order, deriv=2, axis=-1) / gain
+
 # ==========================================
 # Peak Fitting
 # ==========================================
@@ -42,6 +50,19 @@ def pseudo_voigt(x, amp, center, sigma, eta):
 
     # Scale output between Gaussian and Lorentzian using factor eta
     return amp * (eta * l + (1 - eta) * g)
+
+def pseudo_voigt_derivs(x, amp, center, sigma, eta):
+    # How pseudo_voigt changes with each of its parameters (exact derivatives), used by fit_joint
+    u = x - center
+    g = np.exp(-u**2 / (2 * sigma**2))     # Gaussian
+    gamma = sigma * np.sqrt(2 * np.log(2)) # Gaussian HWHM
+    l = gamma**2 / (u**2 + gamma**2)       # Lorentzian with Gaussian FWHM
+
+    d_amp = eta * l + (1 - eta) * g
+    d_center = amp * (eta * 2 * u * l**2 / gamma**2 + (1 - eta) * g * u / sigma**2)
+    d_sigma = amp * (eta * 2 * u**2 * l**2 / (gamma**2 * sigma) + (1 - eta) * g * u**2 / sigma**3)
+    d_eta = amp * (l - g)
+    return d_amp, d_center, d_sigma, d_eta
 
 def auto_guesses(x, y, n, offsets, ref_pos):
     # Places the peak template on the raw data and returns starting values and bounds for n free peaks
@@ -273,3 +294,178 @@ def fit_locked(x, y, pattern, prev):
         peaks[j] = [pk[j, 0], centres[j] + shift, pk[j, 1], pk[j, 2]]
 
     return peaks, offset
+
+def fit_joint(x, spectra, powers, fits, offsets, curv_weight):
+    # Refits every power of a sample at once, starting from the one-at-a-time fits (fit_free, then fit_locked).
+    # Shared by all powers: the peak pattern (one center per peak) and each peak's sigma and eta, which may only
+    # change smoothly with power (straight lines in log(power) between a few knots). Per power: the amplitudes,
+    # one common shift (the highest power's is fixed at 0) and the offset. The bright spectra then pin down the
+    # line shapes for the faint ones, instead of every power picking its own widths
+    # spectra: one y array per power, low -> high; powers: mW; fits: [power, peak, parameter], offsets: one per power
+    # curv_weight: how much the curvature (see curvature()) counts next to the spectrum itself, 0 = not at all
+
+    # ==========================================
+    # Settings
+    # ==========================================
+
+    n_knots      = 3              # Sigma and eta are set at this many powers, evenly spaced in log(power). 2 = one straight line
+    max_move     = 0.003          # How far a pattern center may move from the first fit (eV)
+    max_shift    = 0.005          # Largest common shift of a power away from the highest power (eV), same as fit_locked
+    sigma_bounds = (0.002, 0.009) # Fit limits on sigma (eV), same as the other fits
+    eta_bounds   = (0.0, 1.0)     # Fit limits on eta, same as the other fits
+    max_steps    = 200            # Optimizer gives up after this many steps
+
+    y_all = np.array(spectra) # [power, point]
+    n_pow, n_pts = y_all.shape
+    n = fits.shape[1]
+    top = n_pow - 1           # Highest power, every shift is measured from it
+    pattern = fits[top, :, 1]
+
+    # Noise of each spectrum: every point is weighted by 1 / noise, so each power counts by its signal to noise
+    noise = np.zeros(n_pow)
+    for k in range(0, n_pow):
+        noise[k] = noise_level(y_all[k])
+
+    # ==========================================
+    # Width Knots
+    # ==========================================
+
+    # sigma at power k = knot_w[k] @ (sigma at each knot), a straight line in log(power) between neighbouring knots
+    log_p = np.log10(powers)
+    knots = np.linspace(log_p.min(), log_p.max(), n_knots)
+    knot_w = np.zeros((n_pow, n_knots))
+    for m in range(0, n_knots):
+        e = np.zeros(n_knots)
+        e[m] = 1.0
+        knot_w[:, m] = np.interp(log_p, knots, e)
+
+    # ==========================================
+    # Starting Values & Bounds
+    # ==========================================
+
+    # curve_fit works on a flat list, built here in blocks:
+    # centers (n) | sigma knots (n x n_knots) | eta knots (n x n_knots) | amps (n_pow x n) | shifts (n_pow - 1) | offsets (n_pow)
+    p0, lo, hi = [], [], []
+
+    # Pattern centers, may move a little now that every power has a say
+    p0.append(pattern)
+    lo.append(pattern - max_move)
+    hi.append(pattern + max_move)
+
+    # Sigma and eta knots: start on a straight line through the one-at-a-time values, faint peaks counting less
+    sigma0 = np.zeros((n, n_knots))
+    eta0 = np.zeros((n, n_knots))
+    for j in range(0, n):
+        w = np.sqrt(np.maximum(fits[:, j, 0], 0.0) / noise) + 1e-6
+        sigma0[j] = np.polyval(np.polyfit(log_p, fits[:, j, 2], 1, w=w), knots)
+        eta0[j] = np.polyval(np.polyfit(log_p, fits[:, j, 3], 1, w=w), knots)
+    p0.append(sigma0.ravel())
+    lo.append(np.full(n * n_knots, sigma_bounds[0]))
+    hi.append(np.full(n * n_knots, sigma_bounds[1]))
+    p0.append(eta0.ravel())
+    lo.append(np.full(n * n_knots, eta_bounds[0]))
+    hi.append(np.full(n * n_knots, eta_bounds[1]))
+
+    # Amplitudes, one per power and peak
+    p0.append(fits[:, :, 0].ravel())
+    lo.append(np.zeros(n_pow * n))
+    hi.append(np.repeat(1.5 * y_all.max(axis=1), n))
+
+    # Common shifts, every power but the highest
+    p0.append(fits[:top, 0, 1] - pattern[0])
+    lo.append(np.full(top, -max_shift))
+    hi.append(np.full(top, max_shift))
+
+    # Offsets, one per power
+    p0.append(np.array(offsets))
+    lo.append(-0.05 * y_all.max(axis=1))
+    hi.append(0.10 * y_all.max(axis=1))
+
+    p0 = np.concatenate(p0)
+    lo = np.concatenate(lo)
+    hi = np.concatenate(hi)
+
+    # Keep every guess strictly inside its bounds (curve_fit rejects it otherwise)
+    p0 = np.clip(p0, lo + 1e-12, hi - 1e-12)
+
+    # Where each block starts in the flat list
+    i_sigma = n
+    i_eta = i_sigma + n * n_knots
+    i_amp = i_eta + n * n_knots
+    i_shift = i_amp + n_pow * n
+    i_off = i_shift + top
+    n_par = i_off + n_pow
+
+    def unpack(q):
+        # Flat list -> centers, sigma [power, peak], eta [power, peak], amps [power, peak], shifts, offsets
+        q = np.asarray(q)
+        centers = q[:i_sigma]
+        sigma = knot_w @ q[i_sigma:i_eta].reshape(n, n_knots).T
+        eta = knot_w @ q[i_eta:i_amp].reshape(n, n_knots).T
+        amps = q[i_amp:i_shift].reshape(n_pow, n)
+        shifts = np.r_[q[i_shift:i_off], 0.0] # Highest power last, fixed at 0
+        offs = q[i_off:]
+        return centers, sigma, eta, amps, shifts, offs
+
+    # ==========================================
+    # Fit
+    # ==========================================
+
+    def model(x, *q):
+        centers, sigma, eta, amps, shifts, offs = unpack(q)
+        y_fit = np.zeros((n_pow, n_pts))
+        for k in range(0, n_pow):
+            y_fit[k] = offs[k]
+            for j in range(0, n):
+                y_fit[k] += pseudo_voigt(x, amps[k, j], centers[j] + shifts[k], sigma[k, j], eta[k, j])
+        if curv_weight > 0:
+            return np.r_[y_fit.ravel(), curv_weight * curvature(y_fit).ravel()]
+        return y_fit.ravel()
+
+    # What the model is compared to: every spectrum one after another (then their curvatures), each point weighted by its noise
+    target = y_all.ravel()
+    point_noise = np.repeat(noise, n_pts)
+    if curv_weight > 0:
+        target = np.r_[target, curv_weight * curvature(y_all).ravel()]
+        point_noise = np.r_[point_noise, point_noise]
+
+    def residuals(q):
+        # Misfit at every point in noise units: what least_squares minimises (sum of squares)
+        return (model(x, *q) - target) / point_noise
+
+    def jacobian(q):
+        # How every residual changes with every parameter, from the exact derivatives (pseudo_voigt_derivs).
+        # Much faster than letting least_squares nudge each parameter in turn. Built as [power, parameter, point]
+        centers, sigma, eta, amps, shifts, offs = unpack(q)
+        jac = np.zeros((n_pow, n_par, n_pts))
+        for k in range(0, n_pow):
+            jac[k, i_off + k] = 1.0
+            for j in range(0, n):
+                d_amp, d_center, d_sigma, d_eta = pseudo_voigt_derivs(x, amps[k, j], centers[j] + shifts[k], sigma[k, j], eta[k, j])
+
+                jac[k, j] += d_center                       # Pattern center j
+                if k != top:
+                    jac[k, i_shift + k] += d_center         # This power's common shift
+                for m in range(0, n_knots):
+                    jac[k, i_sigma + j * n_knots + m] = d_sigma * knot_w[k, m]
+                    jac[k, i_eta + j * n_knots + m] = d_eta * knot_w[k, m]
+                jac[k, i_amp + k * n + j] = d_amp
+
+        # Same layout as the residuals: every spectrum one after another (then their curvatures), one column per parameter
+        rows = jac.transpose(0, 2, 1).reshape(n_pow * n_pts, n_par)
+        if curv_weight > 0:
+            rows_c = curv_weight * curvature(jac).transpose(0, 2, 1).reshape(n_pow * n_pts, n_par)
+            rows = np.r_[rows, rows_c]
+        return rows / point_noise[:, None]
+
+    result = least_squares(residuals, p0, jac=jacobian, bounds=(lo, hi), x_scale='jac', max_nfev=max_steps)
+    q = result.x
+
+    # Back to the usual layout: [power, peak, parameter] (amp, center, sigma, eta) and one offset per power
+    centers, sigma, eta, amps, shifts, offs = unpack(q)
+    new_fits = np.zeros((n_pow, n, 4))
+    for k in range(0, n_pow):
+        for j in range(0, n):
+            new_fits[k, j] = [amps[k, j], centers[j] + shifts[k], sigma[k, j], eta[k, j]]
+
+    return new_fits, list(offs)

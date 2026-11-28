@@ -44,6 +44,19 @@ DETECTION_SNR = 3
 GARBAGE_PEAKS = []
 
 # ==========================================
+# Fitting
+# ==========================================
+
+# After the one-at-a-time fits (highest power first), refit all powers of a sample together: shared peak pattern,
+# and line widths that may only change smoothly with power (see fitting.fit_joint)
+JOINT_FIT = True
+
+# How much the curvature (smoothed 2nd derivative) of each spectrum counts in the joint fit, next to the spectrum
+# itself. 0 = off. Meant to make the fit care about small dips and sharp tops, but tested at 1 and 3 it never
+# reproduced the A3/A4 dip and made the rest of the fit slightly worse
+CURVATURE_WEIGHT = 0
+
+# ==========================================
 # Plot Settings
 # ==========================================
 
