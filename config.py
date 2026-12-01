@@ -32,7 +32,7 @@ SAMPLES = range(0, 5) # Which samples to run (index into FILES)
 # (J. Mater. Chem. C, d6tc00159a, SI Fig. S7), whose A1-A4, B1, B2, C1 and C3 energies line up with these at 55 K
 #                A1     A2     A3     A4    B1a    B1b    B'    B2    C1    C3
 PEAK_OFFSETS = (-69.3, -58.2, -47.7, -41.1, -29.4, -23.2, -12.4, 0.0, 12.3, 20.4) # meV
-REF_POS = 2.309 # eV, B2 position at 320 mW (each sample's first fit slides the whole template up to 6 meV to line up)
+REF_POS = 2.309 # eV, B2 position at 320 mW (each sample's first fit slides the whole template up to TEMPLATE_SEARCH to line up)
 N_PEAKS = len(PEAK_OFFSETS)
 
 # Detection limit: a fitted amplitude below this many noise units of its spectrum counts as not detected
@@ -42,6 +42,31 @@ DETECTION_SNR = 3
 # Extra points to leave out of the amplitude plots by hand: (sample, power index, peak index), all counted from 0
 # The old (0, 0, 1) entry (Undoped, 10 mW, peak 2) is now caught by the detection limit
 GARBAGE_PEAKS = []
+
+# ==========================================
+# Peak Bounds
+# ==========================================
+
+# Limits on the fitted peaks, read by the fits in fitting.py. The joint fit prints every parameter that ends up on one
+# of these ("Limit: ..."): then either the limit or the fit logic is wrong
+
+# First fit (highest power, fitting.auto_guesses). Each center may move from its template position by the smallest of
+# FIRST_FIT_SHIFT, TEMPLATE_TOL, and how far it can go before coming within MIN_GAP of a neighbour
+TEMPLATE_SEARCH = 0.006 # eV, how far the whole template may slide to line up with the data, under half the ~10 meV A-peak spacing.
+                        # This also takes up the energy calibration difference between measurement sessions
+                        # (slides used: undoped +2.8, 10% +2.0, 20% -2.4, 30% -0.6, 40% -0.4 meV)
+TEMPLATE_TOL = 0.006    # eV, how far a center may stray from its template position. Wider than FIRST_FIT_SHIFT, so it never counts now
+FIRST_FIT_SHIFT = 0.004 # eV, how far a center may move from its template position
+MIN_GAP = 0.004         # eV, neighbouring centers never get closer than this
+
+# Every lower power (fitting.fit_locked) and the joint fit (fitting.fit_joint)
+MAX_SHIFT = 0.005 # eV, how far a peak may move from its highest-power position, half the ~10 meV peak spacing.
+                  # Tested at 8 meV: no better fit, and C1 and C3 merged onto the same energy in two samples
+MAX_MOVE = 0.003  # eV, how far the joint fit may move a peak's highest-power position away from the first fit
+
+# Every fit
+SIGMA_BOUNDS = (0.002, 0.012) # eV. The widest lines (B1b, B', C1 near 320 mW) need up to ~10 meV
+ETA_BOUNDS = (0.0, 1.0)       # Fully Gaussian (0) to fully Lorentzian (1)
 
 # ==========================================
 # Fitting

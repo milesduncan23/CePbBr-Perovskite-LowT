@@ -163,7 +163,8 @@ def plot_centres(powers_mw, cens, label):
 # ==========================================
 
 def plot_combined(results, samples, labels, file_name):
-    # Amplitude vs power for several samples: one row per sample, semi-log on the left, log-log on the right
+    # Integrated intensity J (peak area, see fitting.peak_area) vs power for several samples: one row per sample,
+    # semi-log on the left, log-log on the right
 
     # Skip the figure if one of its samples was not run (see SAMPLES in config)
     for k in samples:
@@ -171,7 +172,7 @@ def plot_combined(results, samples, labels, file_name):
             print(f"plot_combined(): skipping {file_name}, sample {k} was not run")
             return
 
-    n = results[samples[0]]["amps"].shape[1]
+    n = results[samples[0]]["areas"].shape[1]
     colors = peak_colors(n)
     letters = "abcdefghijklmnopqrstuvwxyz"
 
@@ -181,13 +182,13 @@ def plot_combined(results, samples, labels, file_name):
     for r in range(0, len(samples)):
         k = samples[r]
         powers_mw = results[k]["powers"]
-        amps = results[k]["amps"]
+        areas = results[k]["areas"]
 
         for c in range(0, 2):
             ax = axs[r, c]
 
             for j in range(0, n):
-                ax.plot(powers_mw, amps[:, j], 'o-', ms=4, color=colors[j], label=f'Peak {j+1}')
+                ax.plot(powers_mw, areas[:, j], 'o-', ms=4, color=colors[j], label=f'Peak {j+1}')
             ax.set_yscale('log')
 
             # Right column: log-log with fitted slope
@@ -204,7 +205,7 @@ def plot_combined(results, samples, labels, file_name):
     for ax in axs[-1]:
         ax.set_xlabel('Power (mW)')
     for ax in axs[:, 0]:
-        ax.set_ylabel('Peak amplitude (a.u.)')
+        ax.set_ylabel('Integrated intensity J (a.u.)')
     axs[0, 0].legend(ncol=3, fontsize=9, loc='center right')
 
     # Plot Saving

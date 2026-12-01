@@ -1,7 +1,7 @@
 import numpy as np
 
 import config as cfg
-from fitting import load_sample, noise_level, fit_free, fit_locked, fit_joint
+from fitting import load_sample, noise_level, fit_free, fit_locked, fit_joint, peak_area
 from plotting import plot_spectrum, plot_amplitudes, plot_centres, plot_combined
 
 # ==========================================
@@ -24,6 +24,7 @@ from plotting import plot_spectrum, plot_amplitudes, plot_centres, plot_combined
 results = {}
 
 for i in cfg.SAMPLES:
+    print(f"Fitting {cfg.DOPE_LABELS[i]}") # Any parameter fit_joint finds on its limit is printed below this
 
     # Read and process data
     x_data, spectra = load_sample(cfg.DATA_DIR / (cfg.FILES[i] + ".xlsx"))
@@ -35,7 +36,7 @@ for i in cfg.SAMPLES:
     offsets = [None] * len(power_names)
 
     # Fit from the highest power down: the brightest spectrum gives the most reliable first fit, and its peak
-    # positions (the pattern) are then locked for every lower power, which may only slide them all together
+    # positions (the pattern) are where every lower power starts; each peak may then move on its own, up to MAX_SHIFT (config)
     pattern = None
     prev = None
 
@@ -73,22 +74,25 @@ for i in cfg.SAMPLES:
         "offsets": offsets,
         "noise": noise,                    # One noise level per power, same units as the spectra
         "amps": fits[:, :, 0].copy(),      # Copy, so leaving out undetected / garbage points never touches the fits
+        "areas": peak_area(fits[:, :, 0], fits[:, :, 2], fits[:, :, 3]), # Integrated intensity J [power, peak], a new array
         "fwhm": 2.355 * fits[:, :, 2],     # Math might differ, this is the equation for Gaussians
     }
 
-# Leave out amplitudes below the detection limit (amplitude plots only): a peak smaller than DETECTION_SNR
-# noise units is not really measured, and its near-zero amplitude would spike down on the log axes
+# Leave out amplitudes and areas below the detection limit (amplitude and area plots only): a peak smaller than
+# DETECTION_SNR noise units is not really measured, and its near-zero value would spike down on the log axes
 for i in results:
     for k in range(0, len(results[i]["powers"])):
         limit = cfg.DETECTION_SNR * results[i]["noise"][k]
         for j in range(0, cfg.N_PEAKS):
             if results[i]["amps"][k, j] < limit:
                 results[i]["amps"][k, j] = np.nan
+                results[i]["areas"][k, j] = np.nan
 
-# Leave out points flagged as garbage in config (amplitude plots only)
+# Leave out points flagged as garbage in config (amplitude and area plots only)
 for (i, p, j) in cfg.GARBAGE_PEAKS:
     if i in results:
         results[i]["amps"][p, j] = np.nan
+        results[i]["areas"][p, j] = np.nan
 
 # ==========================================
 # Per-Sample Plotting
