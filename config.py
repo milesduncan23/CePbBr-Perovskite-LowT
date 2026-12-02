@@ -29,9 +29,10 @@ SAMPLES = range(0, 5) # Which samples to run (index into FILES)
 
 # Peak positions relative to B2 (the line that dominates at low power), measured from the 320 mW spectra of all
 # five samples (every sample agrees within ~2 meV). Names follow the peak families of the group's RT paper
-# (J. Mater. Chem. C, d6tc00159a, SI Fig. S7), whose A1-A4, B1, B2, C1 and C3 energies line up with these at 55 K
-#                A1     A2     A3     A4    B1a    B1b    B'    B2    C1    C3
-PEAK_OFFSETS = (-69.3, -58.2, -47.7, -41.1, -29.4, -23.2, -12.4, 0.0, 12.3, 20.4) # meV
+# (J. Mater. Chem. C, d6tc00159a, SI Fig. S7), whose A1-A4, B1, B2 and C1 energies line up with these at 55 K.
+# C3 (+20.4) was dropped: it sat on top of C1 in the 10% and 20% fits, and leaving it out costs at most 0.003% RMS
+#                A1     A2     A3     A4    B1a    B1b    B'    B2    C1
+PEAK_OFFSETS = (-69.3, -58.2, -47.7, -41.1, -29.4, -23.2, -12.4, 0.0, 12.3) # meV
 REF_POS = 2.309 # eV, B2 position at 320 mW (each sample's first fit slides the whole template up to TEMPLATE_SEARCH to line up)
 N_PEAKS = len(PEAK_OFFSETS)
 
@@ -61,7 +62,7 @@ MIN_GAP = 0.004         # eV, neighbouring centers never get closer than this
 
 # Every lower power (fitting.fit_locked) and the joint fit (fitting.fit_joint)
 MAX_SHIFT = 0.005 # eV, how far a peak may move from its highest-power position, half the ~10 meV peak spacing.
-                  # Tested at 8 meV: no better fit, and C1 and C3 merged onto the same energy in two samples
+                  # Tested at 8 meV (while C3 was still in the template): no better fit, and C1 and C3 merged onto the same energy in two samples
 MAX_MOVE = 0.003  # eV, how far the joint fit may move a peak's highest-power position away from the first fit
 
 # Every fit
