@@ -7,6 +7,8 @@ from pathlib import Path
 BASE_DIR = Path(__file__).resolve().parent
 DATA_DIR = BASE_DIR / "CSV_Data"
 OUTPUT_DIR = BASE_DIR / "Output"
+SPECTRA_DIR = OUTPUT_DIR / "Spectra" # One deconvolution plot per power, per sample (left out of git, see .gitignore)
+PEAKS_DIR = OUTPUT_DIR / "Peaks"     # Intensity, exponent and centre vs power plots, per sample
 
 # ==========================================
 # Samples
@@ -37,10 +39,10 @@ REF_POS = 2.309 # eV, B2 position at 320 mW (each sample's first fit slides the 
 N_PEAKS = len(PEAK_OFFSETS)
 
 # Detection limit: a fitted amplitude below this many noise units of its spectrum counts as not detected
-# and is left out of the amplitude plots and slope fits (the fits themselves are kept as they are)
+# and is left out of the integrated intensity (J) plots and slope fits (the fits themselves are kept as they are)
 DETECTION_SNR = 3
 
-# Extra points to leave out of the amplitude plots by hand: (sample, power index, peak index), all counted from 0
+# Extra points to leave out of the integrated intensity (J) plots by hand: (sample, power index, peak index), all counted from 0
 # The old (0, 0, 1) entry (Undoped, 10 mW, peak 2) is now caught by the detection limit
 GARBAGE_PEAKS = []
 
@@ -58,7 +60,6 @@ TEMPLATE_SEARCH = 0.006 # eV, how far the whole template may slide to line up wi
                         # (slides used: undoped +2.8, 10% +2.0, 20% -2.4, 30% -0.6, 40% -0.4 meV)
 TEMPLATE_TOL = 0.006    # eV, how far a center may stray from its template position. Wider than FIRST_FIT_SHIFT, so it never counts now
 FIRST_FIT_SHIFT = 0.004 # eV, how far a center may move from its template position
-MIN_GAP = 0.004         # eV, neighbouring centers never get closer than this
 
 # Every lower power (fitting.fit_locked) and the joint fit (fitting.fit_joint)
 MAX_SHIFT = 0.005 # eV, how far a peak may move from its highest-power position, half the ~10 meV peak spacing.
@@ -66,6 +67,8 @@ MAX_SHIFT = 0.005 # eV, how far a peak may move from its highest-power position,
 MAX_MOVE = 0.003  # eV, how far the joint fit may move a peak's highest-power position away from the first fit
 
 # Every fit
+MIN_GAP = 0.004               # eV, neighbouring centers never get closer than this, at any power. The joint fit holds it with a penalty
+                              # instead of a hard limit and prints every pair it holds there: those two may really be one line split in two
 SIGMA_BOUNDS = (0.002, 0.012) # eV. The widest lines (B1b, B', C1 near 320 mW) need up to ~10 meV
 ETA_BOUNDS = (0.0, 1.0)       # Fully Gaussian (0) to fully Lorentzian (1)
 
@@ -89,3 +92,7 @@ CURVATURE_WEIGHT = 0
 ENERGY_RANGE = (2.23, 2.35) # eV, zoom on the active region in the spectrum plots
 FIG_SIZE = (12, 7)          # Single-panel figures
 DPI = 300
+
+# Neighbouring powers in each local power-law exponent fit (peaks_exponent.png, see fitting.local_exponent).
+# 3 keeps the ends of the power range; 5 is smoother but loses about two powers at each end
+EXPONENT_WINDOW = 3

@@ -1,8 +1,8 @@
 import numpy as np
 
 import config as cfg
-from fitting import load_sample, noise_level, fit_free, fit_locked, fit_joint, peak_area
-from plotting import plot_spectrum, plot_amplitudes, plot_centres, plot_combined
+from fitting import load_sample, noise_level, fit_free, fit_locked, fit_joint, peak_area, local_exponent
+from plotting import plot_spectrum, plot_peakIntensity_powers, plot_peakExponents_powers, plot_peakCentres_powers, plot_combinedIntensity
 
 # ==========================================
 # TO-DO
@@ -34,31 +34,35 @@ for i in cfg.SAMPLES:
 
     fits = [None] * len(power_names)
     offsets = [None] * len(power_names)
+    slopes = [None] * len(power_names) # Background slope of each power, goes with its offset (see fitting.background)
 
     # Fit from the highest power down: the brightest spectrum gives the most reliable first fit, and its peak
     # positions (the pattern) are where every lower power starts; each peak may then move on its own, up to MAX_SHIFT (config)
     pattern = None
     prev = None
+    prev_slope = None
 
     for k in range(len(power_names) - 1, -1, -1):
         y_data = spectra[power_names[k]]
 
         if pattern is None:
-            peaks, offset = fit_free(x_data, y_data, cfg.N_PEAKS, cfg.PEAK_OFFSETS, cfg.REF_POS)
+            peaks, offset, slope = fit_free(x_data, y_data, cfg.N_PEAKS, cfg.PEAK_OFFSETS, cfg.REF_POS)
             pattern = peaks
         else:
-            peaks, offset = fit_locked(x_data, y_data, pattern, prev)
+            peaks, offset, slope = fit_locked(x_data, y_data, pattern, prev, prev_slope)
         prev = peaks
+        prev_slope = slope
 
         # Store at index k, so results stay in low -> high power order
         fits[k] = peaks
         offsets[k] = offset
+        slopes[k] = slope
 
     fits = np.array(fits) # [power, peak, parameter], parameters: amp, center, sigma, eta
 
     # Refit every power together, starting from the fits above (see fit_joint)
     if cfg.JOINT_FIT:
-        fits, offsets = fit_joint(x_data, list(spectra.values()), powers_mw, fits, offsets, cfg.CURVATURE_WEIGHT)
+        fits, offsets, slopes = fit_joint(x_data, list(spectra.values()), powers_mw, fits, offsets, slopes, cfg.CURVATURE_WEIGHT)
 
     # Noise level of each spectrum, for the detection limit below
     noise = []
@@ -72,27 +76,33 @@ for i in cfg.SAMPLES:
         "powers": powers_mw,               # mW
         "peaks": fits,
         "offsets": offsets,
+        "slopes": slopes,                  # Background slope per power, intensity per eV (see fitting.background)
         "noise": noise,                    # One noise level per power, same units as the spectra
-        "amps": fits[:, :, 0].copy(),      # Copy, so leaving out undetected / garbage points never touches the fits
-        "areas": peak_area(fits[:, :, 0], fits[:, :, 2], fits[:, :, 3]), # Integrated intensity J [power, peak], a new array
+        "areas": peak_area(fits[:, :, 0], fits[:, :, 2], fits[:, :, 3]), # Integrated intensity J [power, peak], a new array,
+                                                                         # so leaving out undetected / garbage points never touches the fits
         "fwhm": 2.355 * fits[:, :, 2],     # Math might differ, this is the equation for Gaussians
     }
 
-# Leave out amplitudes and areas below the detection limit (amplitude and area plots only): a peak smaller than
-# DETECTION_SNR noise units is not really measured, and its near-zero value would spike down on the log axes
+# Leave out areas below the detection limit (intensity plots only): a peak whose amplitude is smaller than
+# DETECTION_SNR noise units is not really measured, and its near-zero area would spike down on the log axes
 for i in results:
     for k in range(0, len(results[i]["powers"])):
         limit = cfg.DETECTION_SNR * results[i]["noise"][k]
         for j in range(0, cfg.N_PEAKS):
-            if results[i]["amps"][k, j] < limit:
-                results[i]["amps"][k, j] = np.nan
+            if results[i]["peaks"][k, j, 0] < limit:
                 results[i]["areas"][k, j] = np.nan
 
-# Leave out points flagged as garbage in config (amplitude and area plots only)
+# Leave out points flagged as garbage in config (intensity plots only)
 for (i, p, j) in cfg.GARBAGE_PEAKS:
     if i in results:
-        results[i]["amps"][p, j] = np.nan
         results[i]["areas"][p, j] = np.nan
+
+# Local power-law exponent of every peak (see fitting.local_exponent), from the detected areas only,
+# so it has to come after the two loops above
+for i in results:
+    centres, alpha = local_exponent(results[i]["powers"], results[i]["areas"], cfg.EXPONENT_WINDOW)
+    results[i]["exp_powers"] = centres # Centre power of each window (mW)
+    results[i]["alpha"] = alpha        # [window, peak]
 
 # ==========================================
 # Per-Sample Plotting
@@ -104,18 +114,17 @@ for i in results:
 
     # One deconvolution plot per power
     for k in range(0, len(sample["powers"])):
-        plot_spectrum(sample["energy"], sample["spectra"][k], sample["peaks"][k], sample["offsets"][k], label, sample["power_names"][k])
+        plot_spectrum(sample["energy"], sample["spectra"][k], sample["peaks"][k], sample["offsets"][k], sample["slopes"][k],
+                      label, sample["power_names"][k])
 
-    # Amplitude & centre vs power
-    plot_amplitudes(sample["powers"], sample["amps"], label)
-    plot_centres(sample["powers"], sample["peaks"][:, :, 1], label)
+    # Integrated intensity J, its local power-law exponent & centre vs power
+    plot_peakIntensity_powers(sample["powers"], sample["areas"], label)
+    plot_peakExponents_powers(sample["exp_powers"], sample["alpha"], label)
+    plot_peakCentres_powers(sample["powers"], sample["peaks"][:, :, 1], label)
 
 # ==========================================
 # Combined Figures
 # ==========================================
 
-# Subplot like fig 7
-plot_combined(results, (0, 4), cfg.LI_LABELS, "undoped_40%_peaks.png")
-
-# Subplot for 10, 20, 30
-plot_combined(results, (1, 2, 3), cfg.LI_LABELS, "10_20_30%_peaks.png")
+#plot_combinedIntensity(results, (0, 4), cfg.LI_LABELS, "undoped_40%_peaks.png")
+#plot_combinedIntensity(results, (1, 2, 3), cfg.LI_LABELS, "10_20_30%_peaks.png")

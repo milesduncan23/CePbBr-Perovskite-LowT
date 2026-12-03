@@ -58,6 +58,17 @@ def peak_area(amp, sigma, eta):
     # the Gaussian part integrates to sigma * sqrt(2 pi), the Lorentzian part to pi * gamma, gamma = sigma * sqrt(2 ln 2)
     return amp * sigma * ((1 - eta) * np.sqrt(2 * np.pi) + eta * np.pi * np.sqrt(2 * np.log(2)))
 
+def background(x, offset, slope):
+    # Straight-line background under the peaks, fitted together with them in every fit: offset is its height at the
+    # middle of the energy axis, slope its change per eV. Measured from the middle, so offset and slope don't trade off
+    # against each other in the fit
+    return offset + slope * (x - 0.5 * (x.min() + x.max()))
+
+def slope_limit(x, y):
+    # Fit limit on the background slope: the line may rise or fall by at most 10% of the spectrum's max from the middle
+    # of the energy axis to either end
+    return 0.10 * np.max(y) / (0.5 * (x.max() - x.min()))
+
 def pseudo_voigt_derivs(x, amp, center, sigma, eta):
     # How pseudo_voigt changes with each of its parameters (exact derivatives), used by fit_joint
     u = x - center
@@ -204,40 +215,45 @@ def auto_guesses(x, y, n, offsets, ref_pos):
     return p0, lo, hi, off
 
 def fit_free(x, y, n, offsets, ref_pos):
-    # First fit of a sample (highest power): four free parameters for each peak (amp, center, sigma, eta)
+    # First fit of a sample (highest power): four free parameters for each peak (amp, center, sigma, eta),
+    # plus the background's offset and slope (see background())
 
     # p0, lo, hi: n x 4 (amp, center, sigma, eta per peak); off: (start, lower, upper)
     p0, lo, hi, (off0, off_lo, off_hi) = auto_guesses(x, y, n, offsets, ref_pos)
+    slope_max = slope_limit(x, y) # The slope starts flat (0)
 
     def model(x, *q):
-        # curve_fit works on a flat list: q = (4 values per peak, row by row, then the offset)
-        pk = np.array(q[:-1]).reshape(n, 4)
-        y_fit = np.full_like(x, q[-1], dtype=float) # Offset
+        # curve_fit works on a flat list: q = (4 values per peak, row by row, then the offset and the slope)
+        pk = np.array(q[:-2]).reshape(n, 4)
+        y_fit = background(x, q[-2], q[-1])
         for row in pk:
-            y_fit += pseudo_voigt(x, *row)          # amp, center, sigma, eta
+            y_fit += pseudo_voigt(x, *row) # amp, center, sigma, eta
         return y_fit
 
     q, _ = curve_fit(model, x, y,
-                     p0=np.r_[p0.ravel(), off0],
-                     bounds=(np.r_[lo.ravel(), off_lo], np.r_[hi.ravel(), off_hi]),
+                     p0=np.r_[p0.ravel(), off0, 0.0],
+                     bounds=(np.r_[lo.ravel(), off_lo, -slope_max], np.r_[hi.ravel(), off_hi, slope_max]),
                      maxfev=50000)
 
-    peaks = np.array(q[:-1], dtype=float).reshape(n, 4)
-    offset = float(q[-1])
+    peaks = np.array(q[:-2], dtype=float).reshape(n, 4)
+    offset = float(q[-2])
+    slope = float(q[-1])
 
-    return peaks, offset
+    return peaks, offset, slope
 
-def fit_locked(x, y, pattern, prev):
+def fit_locked(x, y, pattern, prev, prev_slope):
     # Fit at a lower power: every peak starts where it sat at the next higher power and moves on its own, nothing is
     # shared between peaks. The only tie to the sample's first fit (pattern) is that no peak may move further than
-    # max_shift from its position there, so it cannot take its neighbour's place. Amplitudes, widths and eta stay free.
-    # pattern: the first (highest power) fit, n x 4; prev: the previous (next higher) power's fit, n x 4
+    # max_shift from its position there, so it cannot take its neighbour's place, and no two neighbours may come closer
+    # than min_gap. Amplitudes, widths and eta stay free. The background's offset and slope are fitted along with the peaks
+    # pattern: the first (highest power) fit, n x 4; prev: the previous (next higher) power's fit, n x 4; prev_slope: its slope
 
     # ==========================================
     # Settings
     # ==========================================
 
     max_shift    = cfg.MAX_SHIFT    # Largest move of a peak away from its first-fit position (eV), see config
+    min_gap      = cfg.MIN_GAP      # Neighbouring centers never get closer than this (eV), see config
     amp_start    = 0.7              # Start amplitudes below the curve height, since neighbours overlap
     sigma_bounds = cfg.SIGMA_BOUNDS # Fit limits on sigma (eV), see config
     eta_bounds   = cfg.ETA_BOUNDS   # Fit limits on eta, see config
@@ -248,6 +264,15 @@ def fit_locked(x, y, pattern, prev):
     # ==========================================
     # Starting Values & Bounds
     # ==========================================
+
+    # Center windows: max_shift either side of the first-fit position, but never past the point halfway to a neighbour
+    # (first-fit positions) minus min_gap / 2, so two neighbours can never come closer than min_gap
+    c_lo = centres - max_shift
+    c_hi = centres + max_shift
+    for j in range(0, n - 1):
+        mid = 0.5 * (centres[j] + centres[j + 1])
+        c_hi[j] = min(c_hi[j], mid - min_gap / 2)
+        c_lo[j + 1] = max(c_lo[j + 1], mid + min_gap / 2)
 
     # Smoothed curve, baseline and height, as in auto_guesses
     y_s = savgol_filter(y, 5, 2)
@@ -260,46 +285,50 @@ def fit_locked(x, y, pattern, prev):
         height = max(np.interp(prev[j, 1], x, y_s) - baseline, 0.01 * top)
 
         p0[j] = [amp_start * height, prev[j, 1], prev[j, 2], prev[j, 3]]
-        lo[j] = [0.0,           centres[j] - max_shift, sigma_bounds[0], eta_bounds[0]]
-        hi[j] = [1.5 * y.max(), centres[j] + max_shift, sigma_bounds[1], eta_bounds[1]]
+        lo[j] = [0.0,           c_lo[j], sigma_bounds[0], eta_bounds[0]]
+        hi[j] = [1.5 * y.max(), c_hi[j], sigma_bounds[1], eta_bounds[1]]
     off_lo, off_hi = -0.05 * y.max(), 0.10 * y.max()
+    slope_max = slope_limit(x, y)
 
     # Keep every guess strictly inside its bounds (curve_fit rejects it otherwise)
     p0 = np.clip(p0, lo + 1e-12, hi - 1e-12)
     off0 = float(np.clip(baseline, off_lo + 1e-12, off_hi - 1e-12))
+    slope0 = float(np.clip(prev_slope, -slope_max + 1e-12, slope_max - 1e-12)) # Slope starts from the previous power's
 
     # ==========================================
     # Fit
     # ==========================================
 
     def model(x, *q):
-        # curve_fit works on a flat list: q = (4 values per peak, row by row, then the offset)
-        pk = np.array(q[:-1]).reshape(n, 4)
-        y_fit = np.full_like(x, q[-1], dtype=float) # Offset
+        # curve_fit works on a flat list: q = (4 values per peak, row by row, then the offset and the slope)
+        pk = np.array(q[:-2]).reshape(n, 4)
+        y_fit = background(x, q[-2], q[-1])
         for row in pk:
-            y_fit += pseudo_voigt(x, *row)          # amp, center, sigma, eta
+            y_fit += pseudo_voigt(x, *row) # amp, center, sigma, eta
         return y_fit
 
     # x_scale='jac' lets the optimizer handle amplitudes (~1e5) and centers/widths (~1e-3) on equal footing;
     # without it about 1 fit in 10 stopped early in a bad spot
     q, _ = curve_fit(model, x, y,
-                     p0=np.r_[p0.ravel(), off0],
-                     bounds=(np.r_[lo.ravel(), off_lo], np.r_[hi.ravel(), off_hi]),
+                     p0=np.r_[p0.ravel(), off0, slope0],
+                     bounds=(np.r_[lo.ravel(), off_lo, -slope_max], np.r_[hi.ravel(), off_hi, slope_max]),
                      maxfev=50000, x_scale='jac')
 
-    peaks = np.array(q[:-1], dtype=float).reshape(n, 4)
-    offset = float(q[-1])
+    peaks = np.array(q[:-2], dtype=float).reshape(n, 4)
+    offset = float(q[-2])
+    slope = float(q[-1])
 
-    return peaks, offset
+    return peaks, offset, slope
 
-def fit_joint(x, spectra, powers, fits, offsets, curv_weight):
+def fit_joint(x, spectra, powers, fits, offsets, slopes, curv_weight):
     # Refits every power of a sample at once, starting from the one-at-a-time fits (fit_free, then fit_locked).
     # Shared by all powers: the peak pattern (one center per peak) and each peak's sigma and eta, which may only
     # change smoothly with power (straight lines in log(power) between a few knots). Per power and peak: the amplitude
     # and the peak's own shift (each peak's shift at the highest power is fixed at 0, its pattern center plays that
-    # part); per power: the offset. Nothing is shared between peaks. The bright spectra then pin down the
-    # line shapes for the faint ones, instead of every power picking its own widths
-    # spectra: one y array per power, low -> high; powers: mW; fits: [power, peak, parameter], offsets: one per power
+    # part); per power: the background's offset and slope. Nothing is shared between peaks. The bright spectra then pin
+    # down the line shapes for the faint ones, instead of every power picking its own widths. Neighbouring peaks are
+    # kept min_gap apart at every power
+    # spectra: one y array per power, low -> high; powers: mW; fits: [power, peak, parameter], offsets and slopes: one per power
     # curv_weight: how much the curvature (see curvature()) counts next to the spectrum itself, 0 = not at all
 
     # ==========================================
@@ -318,12 +347,17 @@ def fit_joint(x, spectra, powers, fits, offsets, curv_weight):
     shift_tie    = 1.0              # Same for each peak's shift from one power to the next: a 1 meV step costs as much as one
                                     # noise unit at one point. Changes nothing for a measured peak (fit identical to 3 digits),
                                     # but a missing one stays where its neighbouring powers put it instead of drifting to max_shift
+    min_gap      = cfg.MIN_GAP      # Neighbouring peaks never get closer than this at any power (eV), see config
+    gap_weight   = 100.0            # How hard min_gap holds: every 0.01 meV a pair comes inside it costs as much as a misfit of
+                                    # one noise unit at one point. A penalty, not a limit, because a peak's position here is two
+                                    # parameters (pattern center + shift). Pairs it holds are printed with the limits
 
     y_all = np.array(spectra) # [power, point]
     n_pow, n_pts = y_all.shape
     n = fits.shape[1]
     top = n_pow - 1           # Highest power, every shift is measured from it
     pattern = fits[top, :, 1]
+    x_mid = 0.5 * (x.min() + x.max()) # Middle of the energy axis, where background() measures the slope from
 
     # Noise of each spectrum: every point is weighted by 1 / noise, so each power counts by its signal to noise
     noise = np.zeros(n_pow)
@@ -348,7 +382,7 @@ def fit_joint(x, spectra, powers, fits, offsets, curv_weight):
     # ==========================================
 
     # curve_fit works on a flat list, built here in blocks:
-    # centers (n) | sigma knots (n x n_knots) | eta knots (n x n_knots) | amps (n_pow x n) | shifts ((n_pow - 1) x n) | offsets (n_pow)
+    # centers (n) | sigma knots (n x n_knots) | eta knots (n x n_knots) | amps (n_pow x n) | shifts ((n_pow - 1) x n) | offsets (n_pow) | slopes (n_pow)
     p0, lo, hi = [], [], []
 
     # Pattern centers, may move a little now that every power has a say
@@ -385,6 +419,14 @@ def fit_joint(x, spectra, powers, fits, offsets, curv_weight):
     lo.append(-0.05 * y_all.max(axis=1))
     hi.append(0.10 * y_all.max(axis=1))
 
+    # Background slopes, one per power
+    slope_max = np.zeros(n_pow)
+    for k in range(0, n_pow):
+        slope_max[k] = slope_limit(x, y_all[k])
+    p0.append(np.array(slopes))
+    lo.append(-slope_max)
+    hi.append(slope_max)
+
     p0 = np.concatenate(p0)
     lo = np.concatenate(lo)
     hi = np.concatenate(hi)
@@ -398,28 +440,30 @@ def fit_joint(x, spectra, powers, fits, offsets, curv_weight):
     i_amp = i_eta + n * n_knots
     i_shift = i_amp + n_pow * n
     i_off = i_shift + top * n
-    n_par = i_off + n_pow
+    i_slope = i_off + n_pow
+    n_par = i_slope + n_pow
 
     def unpack(q):
-        # Flat list -> centers, sigma [power, peak], eta [power, peak], amps [power, peak], shifts [power, peak], offsets
+        # Flat list -> centers, sigma [power, peak], eta [power, peak], amps [power, peak], shifts [power, peak], offsets, slopes
         q = np.asarray(q)
         centers = q[:i_sigma]
         sigma = knot_w @ q[i_sigma:i_eta].reshape(n, n_knots).T
         eta = knot_w @ q[i_eta:i_amp].reshape(n, n_knots).T
         amps = q[i_amp:i_shift].reshape(n_pow, n)
         shifts = np.r_[q[i_shift:i_off].reshape(top, n), np.zeros((1, n))] # Highest power last, fixed at 0
-        offs = q[i_off:]
-        return centers, sigma, eta, amps, shifts, offs
+        offs = q[i_off:i_slope]
+        slps = q[i_slope:]
+        return centers, sigma, eta, amps, shifts, offs, slps
 
     # ==========================================
     # Fit
     # ==========================================
 
     def model(x, *q):
-        centers, sigma, eta, amps, shifts, offs = unpack(q)
+        centers, sigma, eta, amps, shifts, offs, slps = unpack(q)
         y_fit = np.zeros((n_pow, n_pts))
         for k in range(0, n_pow):
-            y_fit[k] = offs[k]
+            y_fit[k] = background(x, offs[k], slps[k])
             for j in range(0, n):
                 y_fit[k] += pseudo_voigt(x, amps[k, j], centers[j] + shifts[k, j], sigma[k, j], eta[k, j])
         if curv_weight > 0:
@@ -432,6 +476,12 @@ def fit_joint(x, spectra, powers, fits, offsets, curv_weight):
     if curv_weight > 0:
         target = np.r_[target, curv_weight * curvature(y_all).ravel()]
         point_noise = np.r_[point_noise, point_noise]
+
+    def gap_violation(q):
+        # How far each pair of neighbouring peaks is inside min_gap at each power (0 if far enough apart), [power, pair]
+        centers, sigma, eta, amps, shifts, offs, slps = unpack(q)
+        positions = centers + shifts # [power, peak]
+        return np.maximum(0.0, min_gap - np.diff(positions, axis=1))
 
     def residuals(q):
         # Misfit at every point in noise units: what least_squares minimises (sum of squares)
@@ -446,15 +496,19 @@ def fit_joint(x, spectra, powers, fits, offsets, curv_weight):
         shift_k = np.r_[q[i_shift:i_off].reshape(top, n), np.zeros((1, n))]
         shift_steps = np.diff(shift_k, axis=0).T.ravel() / 0.001 # Peak by peak, low -> high power
 
-        return np.r_[misfit, knot_tie * steps, shift_tie * shift_steps]
+        # And the gap penalty: how far each neighbouring pair is inside min_gap (in meV), power by power
+        gaps = gap_violation(q).ravel()
+
+        return np.r_[misfit, knot_tie * steps, shift_tie * shift_steps, gap_weight * gaps / 0.001]
 
     def jacobian(q):
         # How every residual changes with every parameter, from the exact derivatives (pseudo_voigt_derivs).
         # Much faster than letting least_squares nudge each parameter in turn. Built as [power, parameter, point]
-        centers, sigma, eta, amps, shifts, offs = unpack(q)
+        centers, sigma, eta, amps, shifts, offs, slps = unpack(q)
         jac = np.zeros((n_pow, n_par, n_pts))
         for k in range(0, n_pow):
             jac[k, i_off + k] = 1.0
+            jac[k, i_slope + k] = x - x_mid
             for j in range(0, n):
                 d_amp, d_center, d_sigma, d_eta = pseudo_voigt_derivs(x, amps[k, j], centers[j] + shifts[k, j], sigma[k, j], eta[k, j])
 
@@ -497,7 +551,22 @@ def fit_joint(x, spectra, powers, fits, offsets, curv_weight):
                     shift_rows[row, i_shift + (k + 1) * n + j] = shift_tie / 0.001
                 row += 1
 
-        return np.r_[rows, tie, shift_rows]
+        # Gap rows, same order as in residuals(), only for pairs inside min_gap: the penalty grows with
+        # min_gap - (position j + 1 - position j), and each position is pattern center + shift (the highest power's shift is fixed)
+        viol = gap_violation(q)
+        gap_rows = np.zeros((n_pow * (n - 1), n_par))
+        row = 0
+        for k in range(0, n_pow):
+            for j in range(0, n - 1):
+                if viol[k, j] > 0:
+                    gap_rows[row, j] = gap_weight / 0.001
+                    gap_rows[row, j + 1] = -gap_weight / 0.001
+                    if k != top:
+                        gap_rows[row, i_shift + k * n + j] = gap_weight / 0.001
+                        gap_rows[row, i_shift + k * n + j + 1] = -gap_weight / 0.001
+                row += 1
+
+        return np.r_[rows, tie, shift_rows, gap_rows]
 
     result = least_squares(residuals, p0, jac=jacobian, bounds=(lo, hi), x_scale='jac', max_nfev=max_steps)
     q = result.x
@@ -515,7 +584,7 @@ def fit_joint(x, spectra, powers, fits, offsets, curv_weight):
         tol = 1e-3 * (hi[p] - lo[p])
         return q[p] - lo[p] < tol or hi[p] - q[p] < tol
 
-    centers, sigma, eta, amps, shifts, offs = unpack(q)
+    centers, sigma, eta, amps, shifts, offs, slps = unpack(q)
     for j in range(0, n):
         if at_limit(j):
             print(f"    Limit: peak {j + 1} center moved {1000 * (centers[j] - pattern[j]):+.1f} meV from the first fit (MAX_MOVE)")
@@ -537,15 +606,50 @@ def fit_joint(x, spectra, powers, fits, offsets, curv_weight):
                       f"peak height there {amps[k, j] / noise[k]:.0f} x noise")
         if at_limit(i_off + k):
             print(f"    Limit: offset at {powers[k]:g} mW")
+        if at_limit(i_slope + k):
+            print(f"    Limit: background slope at {powers[k]:g} mW")
         for j in range(0, n):
             p = i_amp + k * n + j
             if hi[p] - q[p] < 1e-3 * (hi[p] - lo[p]):
                 print(f"    Limit: peak {j + 1} amplitude at {powers[k]:g} mW")
 
-    # Back to the usual layout: [power, peak, parameter] (amp, center, sigma, eta) and one offset per power
+    # Neighbours held at min_gap count as on a limit too: there the two may really be one line split in two
+    positions = centers + shifts
+    for k in range(0, n_pow):
+        for j in range(0, n - 1):
+            gap = positions[k, j + 1] - positions[k, j]
+            if gap < min_gap + 0.0001:
+                print(f"    Limit: peaks {j + 1} and {j + 2} {1000 * gap:.1f} meV apart at {powers[k]:g} mW (MIN_GAP), "
+                      f"peak heights there {amps[k, j] / noise[k]:.0f} / {amps[k, j + 1] / noise[k]:.0f} x noise")
+
+    # Back to the usual layout: [power, peak, parameter] (amp, center, sigma, eta), one offset and one slope per power
     new_fits = np.zeros((n_pow, n, 4))
     for k in range(0, n_pow):
         for j in range(0, n):
             new_fits[k, j] = [amps[k, j], centers[j] + shifts[k, j], sigma[k, j], eta[k, j]]
 
-    return new_fits, list(offs)
+    return new_fits, list(offs), list(slps)
+
+# ==========================================
+# Power Dependence
+# ==========================================
+
+def local_exponent(powers_mw, areas, window):
+    # Local power-law exponent alpha = d ln J / d ln P of every peak: slope of a straight line (log-log) through each run
+    # of `window` neighbouring powers, placed at the run's centre power (geometric mean). NaN unless the peak is
+    # detected at every power of the run
+    # areas: [power, peak], undetected points NaN; returns the centre powers (mW) and alpha [window, peak]
+    log_p = np.log(np.asarray(powers_mw, dtype=float))
+    n_pow, n = areas.shape
+    n_win = max(n_pow - window + 1, 0) # Number of runs (0 if there are fewer powers than window)
+
+    centres = np.zeros(n_win)
+    alpha = np.full((n_win, n), np.nan)
+    for s in range(0, n_win):
+        centres[s] = np.exp(np.mean(log_p[s:s + window]))
+        for j in range(0, n):
+            a = areas[s:s + window, j]
+            if np.all(np.isfinite(a)):
+                alpha[s, j] = np.polyfit(log_p[s:s + window], np.log(a), 1)[0]
+
+    return centres, alpha
