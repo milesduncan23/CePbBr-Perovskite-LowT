@@ -2,4 +2,5 @@ numpy
 scipy
 pandas
 matplotlib
-openpyxl # Used by numpy to read a .xlsx
+openpyxl # Used by pandas to read a .xlsx
+# mkl-service # Optional, only useful with an MKL-built numpy (e.g. conda's): fitting.one_thread uses it to keep each Monte Carlo worker to one maths thread. Without it the run still works

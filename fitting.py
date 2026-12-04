@@ -112,12 +112,55 @@ def gauss_exp(x, amp, center, sigma, tail):
     expo = np.exp(np.minimum(sigma**2 / (2 * tail**2) - u / tail, 0.0))
     return amp * np.where(u <= u_tail, core, expo)
 
+# Sample being fitted or plotted right now (index into FILES, config), set by use_sample(). Read by is_asymmetric(), for
+# the entries in ASYMMETRIC_PEAKS (config) that hold for one sample, like "H1_40%", and by monte_carlo_covariance(), which
+# gives every sample its own noise
+active_sample = None
+
+def use_sample(i):
+    # Tells the fit which sample it is working on (index into FILES, config): for the entries in ASYMMETRIC_PEAKS that
+    # hold for one sample, like "H1_40%", and for the Monte Carlo noise (see monte_carlo_covariance). main.py calls it
+    # before fitting and before plotting each sample. The Monte Carlo workers are copies of the process, so they keep it
+    global active_sample
+    active_sample = i
+
+def asymmetric_entry(entry):
+    # Splits one ASYMMETRIC_PEAKS entry (config) into its peak name and the samples it holds for (indices into FILES):
+    # "H1" -> ("H1", None), None = every sample; "H1_40%" -> ("H1", [4]). The part after the last "_" is matched to the
+    # first word of each sample's DOPE_LABELS or LI_LABELS entry, so "H1_40%", "H1_0%" and "H1_Undoped" all work
+    if entry in cfg.PEAK_NAMES:
+        return entry, None
+    if "_" not in entry:
+        raise ValueError(f"ASYMMETRIC_PEAKS (config): no peak called {entry!r} in PEAK_NAMES")
+
+    name, _, tag = entry.rpartition("_")
+    if name not in cfg.PEAK_NAMES:
+        raise ValueError(f"ASYMMETRIC_PEAKS (config): no peak called {name!r} (in {entry!r}) in PEAK_NAMES")
+    samples = []
+    for i in range(0, len(cfg.FILES)):
+        if tag == cfg.DOPE_LABELS[i].split()[0] or tag == cfg.LI_LABELS[i].split()[0]:
+            samples.append(i)
+    if len(samples) == 0:
+        raise ValueError(f"ASYMMETRIC_PEAKS (config): no sample called {tag!r} (in {entry!r}); after the \"_\" goes the "
+                         f"first word of a sample's DOPE_LABELS or LI_LABELS entry, e.g. \"H1_40%\"")
+    return name, samples
+
 def is_asymmetric(j):
-    # True if peak j (template order) is fitted with gauss_exp: its name in PEAK_NAMES is in ASYMMETRIC_PEAKS (config)
-    for name in cfg.ASYMMETRIC_PEAKS:
-        if name not in cfg.PEAK_NAMES:
-            raise ValueError(f"ASYMMETRIC_PEAKS (config): no peak called {name!r} in PEAK_NAMES")
-    return j < len(cfg.PEAK_NAMES) and cfg.PEAK_NAMES[j] in cfg.ASYMMETRIC_PEAKS
+    # True if peak j (template order) is fitted with gauss_exp: its name in PEAK_NAMES is in ASYMMETRIC_PEAKS (config),
+    # either on its own (every sample) or with the sample being worked on (like "H1_40%", see use_sample)
+    asymmetric = False
+    for entry in cfg.ASYMMETRIC_PEAKS:
+        name, samples = asymmetric_entry(entry) # Checks every entry, so a misspelt one always stops the run
+        if j >= len(cfg.PEAK_NAMES) or name != cfg.PEAK_NAMES[j]:
+            continue
+        if samples is None:
+            asymmetric = True
+        elif active_sample is None:
+            raise ValueError(f"ASYMMETRIC_PEAKS (config): {entry!r} holds for one sample, but no sample is set "
+                             f"(call fitting.use_sample first)")
+        elif active_sample in samples:
+            asymmetric = True
+    return asymmetric
 
 def peak_profile(x, params, j):
     # Line of peak j from its 4 fit parameters (amp, center, sigma, eta or tail): gauss_exp for the peaks in
@@ -604,7 +647,12 @@ def fit_joint(x, spectra, powers, fits, offsets, slopes, curv_weight, methods):
                                     # one noise unit at one point. A penalty, not a limit, because a peak's position here is two
                                     # parameters (pattern center + shift). Pairs it holds are printed with the limits
     misfit_scale = True             # Linearized covariance: count a spectrum's leftover misfit as extra noise where it is above
-                                    # the noise (shot noise on bright spectra, line-shape misfit), so its uncertainties grow to match
+                                    # the noise (line-shape misfit; with NOISE_WEIGHTS = "spectrum" also the shot noise on bright
+                                    # spectra), so its uncertainties grow to match
+    weights      = getattr(cfg, "NOISE_WEIGHTS", "spectrum") # What each point's misfit is divided by, see config. Missing = "spectrum"
+
+    if weights != "spectrum" and weights != "point":
+        raise ValueError(f'NOISE_WEIGHTS (config) must be "spectrum" or "point", not {weights!r}')
 
     y_all = np.array(spectra) # [power, point]
     n_pow, n_pts = y_all.shape
@@ -621,10 +669,28 @@ def fit_joint(x, spectra, powers, fits, offsets, slopes, curv_weight, methods):
         else:
             shape_unit[j] = 0.1   # 0.1 in eta
 
-    # Noise of each spectrum: every point is weighted by 1 / noise, so each power counts by its signal to noise
+    # Noise of each spectrum (its dark noise, see noise_level), for the limit printouts and the starting widths below
     noise = np.zeros(n_pow)
     for k in range(0, n_pow):
         noise[k] = noise_level(y_all[k])
+
+    # Noise at every point [power, point]: each point's misfit is divided by it, so each point counts by its own signal to
+    # noise (NOISE_WEIGHTS in config):
+    #   "spectrum" - the spectrum's noise above at every point
+    #   "point"    - the noise at that point, which grows under the bright peaks (shot noise, up to ~4x the dark noise at
+    #                the peak tops), measured from the one-at-a-time fits this fit starts from (see point_noise) and held
+    #                fixed while fitting. With "spectrum" the peak tops count up to ~20x too much next to the wings, tails
+    #                and valleys, where the line shapes, the background and overlapping peaks get decided
+    noise_pts = np.zeros((n_pow, n_pts))
+    for k in range(0, n_pow):
+        if weights == "point":
+            signal = np.zeros(n_pts)
+            for j in range(0, n):
+                signal += peak_profile(x, fits[k, j], j)
+            y_fit = background(x, offsets[k], slopes[k]) + signal
+            noise_pts[k] = point_noise(y_all[k], y_fit, signal)
+        else:
+            noise_pts[k] = noise[k]
 
     # ==========================================
     # Width Knots
@@ -734,12 +800,13 @@ def fit_joint(x, spectra, powers, fits, offsets, slopes, curv_weight, methods):
             return np.r_[y_fit.ravel(), curv_weight * curvature(y_fit).ravel()]
         return y_fit.ravel()
 
-    # What the model is compared to: every spectrum one after another (then their curvatures), each point weighted by its noise
+    # What the model is compared to: every spectrum one after another (then their curvatures), each point weighted by its
+    # noise (noise_pts above, the curvatures get the same)
     target = y_all.ravel()
-    point_noise = np.repeat(noise, n_pts)
+    target_noise = noise_pts.ravel()
     if curv_weight > 0:
         target = np.r_[target, curv_weight * curvature(y_all).ravel()]
-        point_noise = np.r_[point_noise, point_noise]
+        target_noise = np.r_[target_noise, target_noise]
 
     def gap_violation(q):
         # How far each pair of neighbouring peaks is inside min_gap at each power (0 if far enough apart), [power, pair]
@@ -749,7 +816,7 @@ def fit_joint(x, spectra, powers, fits, offsets, slopes, curv_weight, methods):
 
     def residuals(q):
         # Misfit at every point in noise units: what least_squares minimises (sum of squares)
-        misfit = (model(x, *q) - target) / point_noise
+        misfit = (model(x, *q) - target) / target_noise
 
         # Then the knot tie: every step from one knot to the next, for sigma (in meV) and eta (in 0.1; a tail in meV)
         sigma_k = q[i_sigma:i_eta].reshape(n, n_knots)
@@ -789,7 +856,7 @@ def fit_joint(x, spectra, powers, fits, offsets, slopes, curv_weight, methods):
         if curv_weight > 0:
             rows_c = curv_weight * curvature(jac).transpose(0, 2, 1).reshape(n_pow * n_pts, n_par)
             rows = np.r_[rows, rows_c]
-        rows = rows / point_noise[:, None]
+        rows = rows / target_noise[:, None]
 
         # Knot tie rows, same order as in residuals(): each step is (knot m + 1) - (knot m)
         tie = np.zeros((2 * n * (n_knots - 1), n_par))
@@ -916,7 +983,7 @@ def fit_joint(x, spectra, powers, fits, offsets, slopes, curv_weight, methods):
         # Leftover misfit of each spectrum in noise units (1 = fits to the noise). Where it is above 1, that spectrum's rows
         # are scaled down by it, the same as raising its noise to the real scatter around the fit
         if misfit_scale:
-            misfit = (model(x, *q) - target) / point_noise
+            misfit = (model(x, *q) - target) / target_noise
             row_scale = np.ones(jac.shape[0])
             for k in range(0, n_pow):
                 spread = max(1.0, np.sqrt(np.mean(misfit[k * n_pts:(k + 1) * n_pts]**2)))
@@ -975,9 +1042,15 @@ def monte_carlo_covariance(x, spectra, powers, fits, offsets, slopes, curv_weigh
 
     n_copies = cfg.MC_COPIES  # Synthetic copies, see config
     seed = cfg.MC_SEED        # Same seed = same noise = same uncertainties every run
-    n_workers = cfg.MC_WORKERS # Copies refitted at the same time, see config
-    if n_workers is None:
+    n_workers = getattr(cfg, "MC_WORKERS", None) # Copies refitted at the same time, see config. Missing from config = None
+    if n_workers is None:                        # None = every core but two
         n_workers = max(1, os.cpu_count() - 2)
+
+    # Every sample gets its own noise: the copies are drawn from the seed AND the sample. From the seed alone, copy c of
+    # every sample would get the same random numbers (all samples have the same number of points), tying their
+    # uncertainties together
+    if active_sample is None:
+        raise ValueError("monte_carlo_covariance: no sample is set (call fitting.use_sample first), each sample needs its own noise")
 
     t_start = time.time()
     n_pow = len(spectra)
@@ -995,7 +1068,7 @@ def monte_carlo_covariance(x, spectra, powers, fits, offsets, slopes, curv_weigh
 
     jobs = []
     for c in range(0, n_copies):
-        jobs.append((x, clean, noise, powers, curv_weight, seed, c))
+        jobs.append((x, clean, noise, powers, curv_weight, seed, active_sample, c))
 
     # Refit the copies, n_workers at a time. "fork" starts each worker as a copy of this process, so main.py is not run
     # again in every worker (the other start methods would); where fork does not exist (Windows), one copy at a time
@@ -1036,9 +1109,9 @@ def one_thread():
 def monte_carlo_copy(job):
     # One synthetic copy for monte_carlo_covariance: the noise-free fit plus fresh noise, refitted from scratch
     # (fit_each_power, then fit_joint without uncertainties). Returns its fits [power, peak, parameter], None if it failed
-    x, clean, noise, powers, curv_weight, seed, c = job
+    x, clean, noise, powers, curv_weight, seed, sample, c = job
 
-    rng = np.random.default_rng([seed, c]) # Its own noise, the same every run
+    rng = np.random.default_rng([seed, sample, c]) # Its own noise, the same every run, different in every sample
     y = clean + noise * rng.standard_normal(clean.shape)
     spectra = []
     for k in range(0, len(y)):

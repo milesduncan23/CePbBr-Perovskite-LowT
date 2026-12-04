@@ -1,8 +1,8 @@
 import numpy as np
 
 import config as cfg
-from fitting import load_sample, noise_level, point_noise, fit_each_power, fit_joint, peak_area, peak_uncertainties, spectrum_covariance, local_exponent, peak_profile, background, uncertainty_method
-from plotting import plot_spectrum, plot_peakIntensity_powers, plot_peakExponents_powers, plot_peakCentres_powers, plot_comp_intensity, plot_residual_heatmap, plot_comp_uncertainty, plot_fitAssessment
+from fitting import load_sample, noise_level, point_noise, fit_each_power, fit_joint, peak_area, peak_uncertainties, spectrum_covariance, local_exponent, peak_profile, background, uncertainty_method, use_sample
+from plotting import plot_spectrum, plot_peakIntensity_powers, plot_peakExponents_powers, plot_peakCentres_powers, plot_comp_peakIntensity, plot_residualHeatmap, plot_uncertaintyComparison, plot_fitAssessment
 
 # ==========================================
 # TO-DO
@@ -32,6 +32,7 @@ if cfg.FIT_ASSESSMENT:
 
 for i in cfg.SAMPLES:
     print(f"Fitting {cfg.DOPE_LABELS[i]}") # Any parameter fit_joint finds on its limit is printed below this
+    use_sample(i) # Which sample this is, for entries like "H1_40%" in ASYMMETRIC_PEAKS (config) and the Monte Carlo noise
 
     # Read and process data
     x_data, spectra = load_sample(cfg.DATA_DIR / (cfg.FILES[i] + ".xlsx"))
@@ -169,6 +170,7 @@ for i in results:
 # ==========================================
 
 for i in results:
+    use_sample(i) # Line shapes of this sample in the spectrum plots (entries like "H1_40%" in ASYMMETRIC_PEAKS)
     sample = results[i]
     label = cfg.DOPE_LABELS[i]
 
@@ -186,19 +188,25 @@ for i in results:
 # Combined Figures
 # ==========================================
 
-#plot_comp_intensity(results, (0, 4), cfg.LI_LABELS, "undoped_40%_peaks.png")
-#plot_comp_intensity(results, (1, 2, 3), cfg.LI_LABELS, "10_20_30%_peaks.png")
+#plot_comp_peakIntensity(results, (0, 4), cfg.LI_LABELS, "undoped_40%_peaks.png")
+#plot_comp_peakIntensity(results, (1, 2, 3), cfg.LI_LABELS, "10_20_30%_peaks.png")
 
 # ==========================================
 # Fit Diagnostics
 # ==========================================
 
-# Residual heatmap of every sample that was run, one panel each
-plot_residual_heatmap(results, tuple(results), cfg.DOPE_LABELS, "residual_heatmap.png")
+# Residual heatmap (PLOT_RESIDUAL_HEATMAP in config) of every sample that was run, one panel each
+if cfg.PLOT_RESIDUAL_HEATMAP:
+    plot_residualHeatmap(results, tuple(results), cfg.DOPE_LABELS, cfg.RESIDUAL_HEATMAP_NAME)
 
-# Uncertainty comparison (FIT_ASSESSMENT in config): one uncertainty_comp_<quantity>.png per quantity in UNCERTAINTY_COMP,
-# and the residual heatmap beside the area comparison in one figure
-if cfg.FIT_ASSESSMENT:
+# Uncertainty comparison (PLOT_UNCERTAINTY_COMP in config, needs FIT_ASSESSMENT): one column per quantity in
+# UNCERTAINTY_COMP, left to right in that order
+if cfg.PLOT_UNCERTAINTY_COMP:
+    plot_uncertaintyComparison(results, tuple(results), cfg.DOPE_LABELS, cfg.UNCERTAINTY_COMP, cfg.UNCERTAINTY_COMP_NAME)
+
+# Fit assessment (PLOT_FIT_ASSESSMENT in config, needs FIT_ASSESSMENT): the residual heatmap with the same columns to its right
+if cfg.PLOT_FIT_ASSESSMENT:
+    panels = ["residual"] # Residual heatmap on the left, then every quantity in UNCERTAINTY_COMP
     for quantity in cfg.UNCERTAINTY_COMP:
-        plot_comp_uncertainty(results, tuple(results), cfg.DOPE_LABELS, quantity)
-    plot_fitAssessment(results, tuple(results), cfg.DOPE_LABELS, ("residual", "area"), "fit_assessment.png")
+        panels.append(quantity)
+    plot_fitAssessment(results, tuple(results), cfg.DOPE_LABELS, panels, cfg.FIT_ASSESSMENT_NAME)
