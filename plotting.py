@@ -456,7 +456,7 @@ def plot_uncertaintyComparison(results, samples, labels, quantities, file_name):
     # Skip the figure if one of its samples was not run, or ran without both uncertainty methods
     for k in samples:
         if k not in results or "uncertainty_ratio" not in results[k]:
-            print(f"plot_uncertaintyComparison(): skipping {file_name}, sample {k} has no Monte Carlo and linearized uncertainties (needs FIT_ASSESSMENT and JOINT_FIT in config)")
+            print(f"plot_uncertaintyComparison(): skipping {file_name}, sample {k} has no Monte Carlo and linearized uncertainties (needs FIT_ASSESSMENT in config)")
             return
 
     # Each row shares its power axis, so the same power lines up across the quantities
@@ -500,7 +500,7 @@ def plot_fitAssessment(results, samples, labels, panels, file_name):
             return
         for panel in panels:
             if panel != "residual" and "uncertainty_ratio" not in results[k]:
-                print(f"plot_fitAssessment(): skipping {file_name}, sample {k} has no Monte Carlo and linearized uncertainties (needs FIT_ASSESSMENT and JOINT_FIT in config)")
+                print(f"plot_fitAssessment(): skipping {file_name}, sample {k} has no Monte Carlo and linearized uncertainties (needs FIT_ASSESSMENT in config)")
                 return
     for panel in panels:
         if panel not in ("residual", "area", "alpha", "centre"):

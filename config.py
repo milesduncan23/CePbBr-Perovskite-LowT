@@ -105,17 +105,19 @@ TAIL_START = 0.008            # eV, where the first fit starts every tail (a lon
 # Uncertainties
 # ==========================================
 
-# How the uncertainty bars (areas, centres, exponents) are estimated, inside fitting.fit_joint:
+# How the uncertainty bars (areas, centres, exponents) are estimated, in uncertainty.py (apart from the fits in fitting.py):
 #   "linearized"  - from the jacobian J of the joint fit at its solution (how every residual changes with every
 #                   parameter): C = (J^T J)^-1, i.e. how sharply the cost rises around that one solution. Takes seconds.
 #                   Treats the fit as linear there, so it is too small where peaks can trade area between equally
-#                   good fits (40% F/G region, 2-8x in the Monte Carlo test)
+#                   good fits (40% F/G region, 2-8x in the Monte Carlo test). An eta on either end of ETA_BOUNDS is
+#                   held fixed, as in the fits (see uncertainty.eta_on_limit)
 #   "monte-carlo" - refits MC_COPIES synthetic copies of each sample (the fit + fresh noise of the measured size) through
-#                   the whole fit chain, template slide included, and takes the spread (fitting.monte_carlo_covariance).
+#                   the whole fit chain, template slide included, and takes the spread (uncertainty.monte_carlo_covariance).
 #                   Slow: ~5-8 min per sample at 50 copies on 24 cores, ~25-30 min for all five
 # A missing or unknown value prints a warning and falls back to "linearized".
 # Both only count the noise in the spectra: neither covers what the model gets wrong (line shape, background)
-# Without the joint fit (JOINT_FIT = False) the uncertainties are always "linearized", one spectrum at a time
+# Without the joint fit (JOINT_FIT = False) "linearized" works one spectrum at a time, and the Monte Carlo copies skip the
+# joint fit too
 UNCERTAINTY = "monte-carlo"
 MC_COPIES = 100   # Synthetic copies per sample
 MC_SEED = 61      # Resample generation seed, combined with the sample so every sample gets its own noise
@@ -157,6 +159,8 @@ JOINT_FIT = True
 # but the linearized bars hardly change, so they now come out ~1.6-1.8x bigger than the Monte Carlo ones. Areas of
 # overlapping lines move (40% F1 +234%, F2 -86%; undoped E2 +64%, H1 -41%), E1 within ~10%
 NOISE_WEIGHTS = "point"
+# Setting this to "spectrum" also turns on misfit_scale (uncertainty.joint_covariance): the linearized uncertainties of each spectrum
+# grow by its leftover misfit, to make up for the shot noise the "spectrum" weights leave out. Off with "point"
 
 # How much the curvature (smoothed 2nd derivative) of each spectrum counts in the joint fit, next to the spectrum
 # itself. 0 = off. Meant to make the fit care about small dips and sharp tops, but tested at 1 and 3 it never

@@ -1,7 +1,8 @@
 import numpy as np
 
 import config as cfg
-from fitting import load_sample, noise_level, point_noise, fit_each_power, fit_joint, peak_area, peak_uncertainties, spectrum_covariance, local_exponent, peak_profile, background, uncertainty_method, use_sample
+from fitting import load_sample, noise_level, point_noise, fit_each_power, fit_joint, peak_area, local_exponent, peak_profile, background, use_sample
+from uncertainty import uncertainty_method, peak_covariances, peak_uncertainties
 from plotting import plot_spectrum, plot_peakIntensity_powers, plot_peakExponents_powers, plot_peakCentres_powers, plot_comp_peakIntensity, plot_residualHeatmap, plot_uncertaintyComparison, plot_fitAssessment
 
 # ==========================================
@@ -47,32 +48,30 @@ for i in cfg.SAMPLES:
     # offsets and slopes: the background of each power (see fitting.background)
     fits, offsets, slopes = fit_each_power(x_data, list(spectra.values()))
 
-    # Refit every power together, starting from the fits above (see fit_joint); also gives the covariance of every
-    # peak's parameters for the uncertainties below, by each method in methods: {method: covariance}
+    # Refit every power together, starting from the fits above (see fit_joint). joint: what the linearized uncertainties
+    # need from this fit (see uncertainty.joint_covariance), None without the joint fit
+    joint = None
     if cfg.JOINT_FIT:
-        fits, offsets, slopes, peak_covs = fit_joint(x_data, list(spectra.values()), powers_mw, fits, offsets, slopes, cfg.CURVATURE_WEIGHT,
-                                                     methods)
+        fits, offsets, slopes, joint = fit_joint(x_data, list(spectra.values()), powers_mw, fits, offsets, slopes, cfg.CURVATURE_WEIGHT)
 
     # Noise level of each spectrum, for the detection limit below
     noise = []
     for k in range(0, len(power_names)):
         noise.append(noise_level(spectra[power_names[k]]))
 
-    # Without the joint fit every spectrum was fit on its own, so its covariance comes from that spectrum alone. The
-    # Monte Carlo runs inside fit_joint, so without it the bars are always linearized and there is nothing to compare
-    if not cfg.JOINT_FIT:
-        if uncertainty == "monte-carlo" or cfg.FIT_ASSESSMENT:
-            print("    JOINT_FIT is off: linearized uncertainties only, no Monte Carlo or fit assessment (see config)")
-        peak_covs = {"linearized": spectrum_covariance(x_data, fits, noise)}
+    # Covariance of every peak's parameters by each method in methods, {method: covariance} (see uncertainty.peak_covariances).
+    # Without the joint fit the linearized one comes from every spectrum on its own, and the Monte Carlo copies skip the
+    # joint fit too
+    peak_covs = peak_covariances(x_data, list(spectra.values()), powers_mw, fits, offsets, slopes, joint, methods)
 
     # Uncertainty of every peak's area and centre by every method that was run, and how each peak's area errors at
-    # different powers move together, for the exponent's uncertainty (see fitting.peak_uncertainties)
+    # different powers move together, for the exponent's uncertainty (see uncertainty.peak_uncertainties)
     errs = {}
     for name in peak_covs:
         area_errs, centre_errs, area_cov = peak_uncertainties(fits, peak_covs[name])
         errs[name] = {"area_errs": area_errs, "centre_errs": centre_errs, "area_cov": area_cov}
 
-    # The uncertainty bars: by the method in UNCERTAINTY (linearized without the joint fit)
+    # The uncertainty bars: by the method in UNCERTAINTY
     bars = uncertainty
     if bars not in errs:
         bars = "linearized"
